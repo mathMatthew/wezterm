@@ -4,7 +4,7 @@ use crate::termwindow::{
 };
 use ::window::{
     MouseButtons as WMB, MouseCursor, MouseEvent, MouseEventKind as WMEK, MousePress,
-    WindowDecorations, WindowOps, WindowState,
+    WindowOps, WindowState,
 };
 use config::keyassignment::{KeyAssignment, MouseEventTrigger, SpawnTabDomain};
 use config::MouseEventAltScreen;
@@ -332,6 +332,45 @@ impl super::TermWindow {
         self.dragging.replace((item, start_event));
     }
 
+    fn drag_tab(
+        &mut self,
+        mut item: UIItem,
+        source_tab_idx: usize,
+        start_event: MouseEvent,
+        event: MouseEvent,
+        context: &dyn WindowOps,
+    ) {
+        // Find which tab the mouse is currently over
+        let target = self
+            .ui_items
+            .iter()
+            .find(|ui| {
+                ui.hit_test(event.coords.x, event.coords.y)
+                    && matches!(ui.item_type, UIItemType::TabBar(TabBarItem::Tab { .. }))
+            })
+            .cloned();
+
+        if let Some(target_item) = target {
+            if let UIItemType::TabBar(TabBarItem::Tab {
+                tab_idx: target_idx,
+                ..
+            }) = target_item.item_type
+            {
+                if target_idx != source_tab_idx {
+                    self.move_tab(target_idx).ok();
+                    item.item_type =
+                        UIItemType::TabBar(TabBarItem::Tab {
+                            tab_idx: target_idx,
+                            active: true,
+                        });
+                    context.invalidate();
+                }
+            }
+        }
+
+        self.dragging.replace((item, start_event));
+    }
+
     fn drag_ui_item(
         &mut self,
         item: UIItem,
@@ -348,6 +387,9 @@ impl super::TermWindow {
             UIItemType::ScrollThumb => {
                 self.drag_scroll_thumb(item, start_event, event, context);
             }
+            UIItemType::TabBar(TabBarItem::Tab { tab_idx, .. }) => {
+                self.drag_tab(item, tab_idx, start_event, event, context);
+            }
             _ => {
                 log::error!("drag not implemented for {:?}", item);
             }
@@ -363,9 +405,9 @@ impl super::TermWindow {
         context: &dyn WindowOps,
     ) {
         self.last_ui_item.replace(item.clone());
-        match item.item_type {
-            UIItemType::TabBar(item) => {
-                self.mouse_event_tab_bar(item, event, context);
+        match item.item_type.clone() {
+            UIItemType::TabBar(tab_item) => {
+                self.mouse_event_tab_bar(tab_item, item, event, context);
             }
             UIItemType::AboveScrollThumb => {
                 self.mouse_event_above_scroll_thumb(item, pane, event, context);
@@ -456,6 +498,7 @@ impl super::TermWindow {
     pub fn mouse_event_tab_bar(
         &mut self,
         item: TabBarItem,
+        ui_item: UIItem,
         event: MouseEvent,
         context: &dyn WindowOps,
     ) {
@@ -463,6 +506,7 @@ impl super::TermWindow {
             WMEK::Press(MousePress::Left) => match item {
                 TabBarItem::Tab { tab_idx, .. } => {
                     self.activate_tab(tab_idx as isize).ok();
+                    self.dragging.replace((ui_item, event.clone()));
                 }
                 TabBarItem::NewTabButton { .. } => {
                     self.do_new_tab_button_click(MousePress::Left);
@@ -471,24 +515,21 @@ impl super::TermWindow {
                     let maximized = self
                         .window_state
                         .intersects(WindowState::MAXIMIZED | WindowState::FULL_SCREEN);
-                    if let Some(ref window) = self.window {
-                        if self.config.window_decorations
-                            == WindowDecorations::INTEGRATED_BUTTONS | WindowDecorations::RESIZE
-                        {
-                            if self.last_mouse_click.as_ref().map(|c| c.streak) == Some(2) {
-                                if maximized {
-                                    window.restore();
-                                } else {
-                                    window.maximize();
-                                }
+                    if self.last_mouse_click.as_ref().map(|c| c.streak) == Some(2) {
+                        if let Some(ref window) = self.window {
+                            if maximized {
+                                window.restore();
+                            } else {
+                                window.maximize();
                             }
                         }
+                    } else {
+                        // Potentially starting a drag by the tab bar
+                        if !maximized {
+                            self.window_drag_position.replace(event.clone());
+                        }
+                        context.request_drag_move();
                     }
-                    // Potentially starting a drag by the tab bar
-                    if !maximized {
-                        self.window_drag_position.replace(event.clone());
-                    }
-                    context.request_drag_move();
                 }
                 TabBarItem::WindowButton(button) => {
                     use window::IntegratedTitleButton as Button;
@@ -509,6 +550,14 @@ impl super::TermWindow {
                         }
                     }
                 }
+                TabBarItem::CustomButton(idx) => {
+                    if let Some(button_config) = self.config.tab_bar_buttons.get(idx) {
+                        let action = button_config.action.clone();
+                        if let Some(pane) = self.get_active_pane_or_overlay() {
+                            self.perform_key_assignment(&pane, &action).ok();
+                        }
+                    }
+                }
             },
             WMEK::Press(MousePress::Middle) => match item {
                 TabBarItem::Tab { tab_idx, .. } => {
@@ -520,7 +569,8 @@ impl super::TermWindow {
                 TabBarItem::None
                 | TabBarItem::LeftStatus
                 | TabBarItem::RightStatus
-                | TabBarItem::WindowButton(_) => {}
+                | TabBarItem::WindowButton(_)
+                | TabBarItem::CustomButton(_) => {}
             },
             WMEK::Press(MousePress::Right) => match item {
                 TabBarItem::Tab { .. } => {
@@ -532,7 +582,8 @@ impl super::TermWindow {
                 TabBarItem::None
                 | TabBarItem::LeftStatus
                 | TabBarItem::RightStatus
-                | TabBarItem::WindowButton(_) => {}
+                | TabBarItem::WindowButton(_)
+                | TabBarItem::CustomButton(_) => {}
             },
             WMEK::Move => match item {
                 TabBarItem::None | TabBarItem::LeftStatus | TabBarItem::RightStatus => {
@@ -550,7 +601,8 @@ impl super::TermWindow {
                 }
                 TabBarItem::WindowButton(_)
                 | TabBarItem::Tab { .. }
-                | TabBarItem::NewTabButton { .. } => {}
+                | TabBarItem::NewTabButton { .. }
+                | TabBarItem::CustomButton(_) => {}
             },
             WMEK::VertWheel(n) => {
                 if self.config.mouse_wheel_scrolls_tabs {

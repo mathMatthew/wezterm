@@ -26,6 +26,8 @@ pub enum TabBarItem {
     Tab { tab_idx: usize, active: bool },
     NewTabButton,
     WindowButton(IntegratedTitleButton),
+    /// A custom user-defined button. The usize is the index into config.tab_bar_buttons.
+    CustomButton(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -520,6 +522,44 @@ impl TabBarState {
             items.push(TabEntry {
                 item: TabBarItem::NewTabButton,
                 title: new_tab_button.clone(),
+                x: button_start,
+                width,
+            });
+
+            x += width;
+        }
+
+        // Custom tab bar buttons
+        let default_cell = if config.use_fancy_tab_bar {
+            CellAttributes::default()
+        } else {
+            new_tab_attrs.clone()
+        };
+        let default_cell_hover = if config.use_fancy_tab_bar {
+            CellAttributes::default()
+        } else {
+            new_tab_hover_attrs.clone()
+        };
+
+        for (idx, button_config) in config.tab_bar_buttons.iter().enumerate() {
+            let button_text = parse_status_text(&button_config.text, default_cell.clone());
+            let button_text_hover = if let Some(ref hover_text) = button_config.text_hover {
+                parse_status_text(hover_text, default_cell_hover.clone())
+            } else {
+                parse_status_text(&button_config.text, default_cell_hover.clone())
+            };
+
+            let hover = is_tab_hover(mouse_x, x, button_text_hover.len());
+            let button_line = if hover { &button_text_hover } else { &button_text };
+
+            let button_start = x;
+            let width = button_line.len();
+
+            line.append_line(button_line.clone(), SEQ_ZERO);
+
+            items.push(TabEntry {
+                item: TabBarItem::CustomButton(idx),
+                title: button_line.clone(),
                 x: button_start,
                 width,
             });

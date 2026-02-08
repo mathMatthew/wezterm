@@ -48,6 +48,19 @@ use wezterm_input_types::{
 };
 use wezterm_term::TerminalSize;
 
+/// A custom button that can be placed in the tab bar.
+/// Each button has display text and an action to perform when clicked.
+#[derive(Debug, Clone, FromDynamic, ToDynamic)]
+pub struct TabBarButton {
+    /// The text to display for this button
+    pub text: String,
+    /// The text to display when hovering (defaults to text if not specified)
+    #[dynamic(default)]
+    pub text_hover: Option<String>,
+    /// The action to perform when this button is clicked
+    pub action: KeyAssignment,
+}
+
 #[derive(Debug, Clone, FromDynamic, ToDynamic, ConfigMeta)]
 pub struct Config {
     /// The font size, measured in points
@@ -95,6 +108,11 @@ pub struct Config {
 
     #[dynamic(default)]
     pub integrated_title_button_color: IntegratedTitleButtonColor,
+
+    /// Custom buttons to display in the tab bar.
+    /// These appear after the new tab button and before the right status area.
+    #[dynamic(default)]
+    pub tab_bar_buttons: Vec<TabBarButton>,
 
     /// When using FontKitXXX font systems, a set of directories to
     /// search ahead of the standard font locations for fonts.

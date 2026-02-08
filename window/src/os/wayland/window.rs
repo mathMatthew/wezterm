@@ -263,10 +263,11 @@ impl WaylandWindow {
             FallbackFrame::new(&window, shm, subcompositor, qh.clone())
                 .expect("failed to create csd frame")
         };
-        let hidden = match decor_mode {
-            Some(DecorationMode::Client) => false,
-            _ => true,
-        };
+        // Hide fallback frame if:
+        // - We're requesting server decorations (compositor will provide them)
+        // - We're using INTEGRATED_BUTTONS (buttons are in the tab bar)
+        let hidden = decor_mode != Some(DecorationMode::Client)
+            || decorations.contains(WindowDecorations::INTEGRATED_BUTTONS);
         window_frame.set_hidden(hidden);
         if !hidden {
             window_frame.resize(
@@ -396,6 +397,13 @@ impl WindowOps for WaylandWindow {
     fn close(&self) {
         WaylandConnection::with_window_inner(self.0, |inner| {
             inner.close();
+            Ok(())
+        });
+    }
+
+    fn request_drag_move(&self) {
+        WaylandConnection::with_window_inner(self.0, |inner| {
+            inner.request_drag_move();
             Ok(())
         });
     }
@@ -841,6 +849,25 @@ impl WaylandWindowInner {
             self.window_frame.update_state(window_config.state);
             self.window_frame
                 .update_wm_capabilities(window_config.capabilities);
+
+            // If compositor says "use client decorations" but we hid the fallback frame
+            // (expecting server decorations), show the fallback frame now.
+            // But don't show it if using INTEGRATED_BUTTONS (buttons are in tab bar).
+            if window_config.decoration_mode == DecorationMode::Client
+                && self.window_frame.is_hidden()
+                && self.config.window_decorations.contains(WindowDecorations::TITLE)
+                && !self.config.window_decorations.contains(WindowDecorations::INTEGRATED_BUTTONS)
+            {
+                self.window_frame.set_hidden(false);
+                // Resize the frame to current dimensions
+                if let (Some(w), Some(h)) = (
+                    NonZeroU32::new(self.dimensions.pixel_width as u32),
+                    NonZeroU32::new(self.dimensions.pixel_height as u32),
+                ) {
+                    self.window_frame.resize(w, h);
+                }
+                pending.refresh_decorations = true;
+            }
         }
 
         if let Some((mut w, mut h)) = pending.configure.take() {
@@ -1280,6 +1307,20 @@ impl WaylandWindowInner {
                 kde_blur.release();
             }
             kde_blur.commit();
+        }
+    }
+
+    fn request_drag_move(&self) {
+        if let Some(window) = self.window.as_ref() {
+            let conn = WaylandConnection::get().unwrap().wayland();
+            let wayland_state = conn.wayland_state.borrow();
+            let serial = *wayland_state.last_serial.borrow();
+            // Get the seat from the pointer
+            if let Some(pointer) = wayland_state.pointer.as_ref() {
+                let pointer_data = pointer.pointer().data::<super::pointer::PointerUserData>().unwrap();
+                let seat = pointer_data.pdata.seat();
+                window.move_(seat, serial);
+            }
         }
     }
 }
